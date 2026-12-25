@@ -1,0 +1,84 @@
+
+name: Build unsigned IPA for ESign
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-unsigned-ipa:
+    name: Build ChordFlow for iPhone
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ChordFlow source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$GITHUB_WORKSPACE/ChordFlow_iOS_Project_v0.5.2.zip"
+          test -f "$ARCHIVE"
+          SOURCE_DIR="$RUNNER_TEMP/ChordFlowSource"
+          mkdir -p "$SOURCE_DIR"
+          unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
+          PROJECT_ROOT="$SOURCE_DIR/ChordFlow"
+          test -d "$PROJECT_ROOT/ChordFlow.xcodeproj"
+          echo "CHORDFLOW_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Run core tests
+        run: swift test --package-path "$CHORDFLOW_ROOT" --configuration release
+
+      - name: Build iOS application
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$CHORDFLOW_ROOT/ChordFlow.xcodeproj" \
+            -scheme ChordFlow \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ChordFlowDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            build 2>&1 | tee "$RUNNER_TEMP/ChordFlow-xcodebuild.log"
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/ChordFlowDerivedData/Build/Products/Release-iphoneos/ChordFlow.app"
+          test -d "$APP_PATH"
+          IPA_ROOT="$RUNNER_TEMP/ChordFlowIPARoot"
+          mkdir -p "$IPA_ROOT/Payload"
+          ditto "$APP_PATH" "$IPA_ROOT/Payload/ChordFlow.app"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/ChordFlow-unsigned.ipa" Payload
+          unzip -t "$GITHUB_WORKSPACE/ChordFlow-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChordFlow-unsigned-IPA
+          path: ChordFlow-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Xcode build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChordFlow-Xcode-Build-Log
+          path: ${{ runner.temp }}/ChordFlow-xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
